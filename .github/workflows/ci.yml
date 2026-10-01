@@ -78,13 +78,9 @@ jobs:
           semgrep --config auto --error --severity ERROR --sarif --output semgrep.sarif . || true
           semgrep --config auto --severity ERROR .
       - name: Trivy filesystem scan (dependencies, secrets, IaC)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: fs
-          scanners: vuln,secret,misconfig
-          severity: CRITICAL,HIGH
-          format: table
-          exit-code: "0"   # report-only until baseline is clean; flip to "1" before submission
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest fs \
+            --scanners vuln,secret,misconfig --severity CRITICAL,HIGH --exit-code 0 /src
       - name: SBOM
         uses: anchore/sbom-action@v0
         with: { path: ., format: spdx-json, artifact-name: sbom.spdx.json }
@@ -115,9 +111,7 @@ jobs:
           load: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
       - name: Trivy image scan
         if: hashFiles(format('infra/docker/{0}.Dockerfile', matrix.service)) != ''
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.service }}:${{ github.sha }}
-          severity: CRITICAL,HIGH
-          exit-code: "0"
         continue-on-error: true
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --severity CRITICAL,HIGH --exit-code 0 ghcr.io/${{ github.repository }}/${{ matrix.service }}:${{ github.sha }}
