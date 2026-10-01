@@ -86,3 +86,36 @@ Benchmark: `BenchmarkCountMinUpdate` 159.4 ns/op, 0 B/op, 0 allocs/op. On a 200,
 Problem: make event-time-dependent logic deterministic in tests and replay. Approach: expose one `Now()` interface implemented by wall-clock and lock-protected simulated clocks.
 
 Complexity: real clock O(1); simulated read/update O(1), with O(1) state.
+
+## Edge simplification and framing (`internal/edge`)
+Problem: reduce the 1 Hz edge stream without losing shape-defining positions, safety events, or the distinction between suppressed and lost ticks. Approach: compare each tick with the last retained sample; flush critical events immediately; simplify moving windows with iterative Douglas–Peucker; send unchanged parked state as a 60-second heartbeat. Every emitted frame carries the inclusive sequence interval since the previous frame, including suppressed ticks.
+
+```text
+push(tick): seq += 1
+	if safety(tick): flush pending through seq-1; emit CRITICAL [seq,seq]; reset window
+	else if unchanged_parked: emit HEARTBEAT [window_start,seq] every 60 ticks
+	else if deadband(tick): append tick to pending
+	if moving_window_age == 10: simplify pending; emit SAMPLES [window_start,seq]; reset window
+```
+
+Complexity: dead-band O(1) per tick; iterative Douglas–Peucker O(n log n) average and O(n²) worst for n buffered points, O(n) auxiliary space; frame packing O(n) time and space. Reconstruction interpolates retained samples in O(n+m) time and O(m) output space for n retained points and m requested timestamps.
+
+Benchmark: `BenchmarkSimplify` on 120 points measured 33,687 ns/op, 5,248 B/op, 3 allocs/op (Windows/amd64, 12th Gen Intel Core i3-1215U). The 100k-vehicle run measured 10.000 m maximum simplification error at ε=10 m and delivered all 21,933 generated safety events.
+
+## Delta-of-delta and sequence ranges (`pkg/codec`, `internal/edge`)
+Problem: compact monotonically sampled telemetry and make intentional edge suppression observable to downstream integrity checks. Approach: encode timestamp first-differences as second differences; encode latitude, longitude, and odometer as first differences; zigzag signed deltas and write seven-bit base-128 varints. Sequence numbers advance on every source tick and each frame records the contiguous inclusive tick range it represents.
+
+```text
+previous_ts = previous_delta = 0
+for sample:
+	delta = sample.ts - previous_ts
+	append_varint(zigzag(delta - previous_delta))
+	append_varint(zigzag(sample.lat - previous_lat))
+	append_varint(zigzag(sample.lon - previous_lon))
+	append_varint(zigzag(sample.odo - previous_odo))
+	previous_ts, previous_delta = sample.ts, delta
+```
+
+Complexity: O(n) time and encoded space for n retained samples; sequence-range bookkeeping is O(1) per tick. A downstream gap between frame ranges is missing data; ticks inside a range were intentionally suppressed or represented by the frame.
+
+Measured 60 simulated seconds at 100,000 vehicles: 6,000,000 source events, 1,332,309,762 actual bytes from the raw JSON encoder, 337,428,468 raw canonical Protobuf bytes, and 20,105,016 reduced length-prefixed Frame bytes. The measurements and hardware context are recorded in `evidence/sim-reduction.md`.
