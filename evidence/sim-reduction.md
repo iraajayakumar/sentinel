@@ -22,6 +22,8 @@ Measured generation window: 60 simulated seconds, 6,000,000 events, 3.527 s wall
 
 The simulator's actual raw JSON encoding averaged about 222 bytes/event; this is the measured project schema encoding, not the SPEC's approximate 1 KB planning estimate. The retained-state estimate counts each compact vehicle struct, each edge-agent value, and its configured sample window; it excludes Go allocator metadata, shard event buffers, and runtime overhead. Peak working set includes those runtime and process costs.
 
-Coverage: `internal/edge` 88.6% in `go test ./internal/edge -cover`; `internal/sim` 87.8%; `pkg/codec` baseline coverage 88.3%. The iterative Douglas–Peucker microbenchmark on 120 points measured 33,687 ns/op, 5,248 B/op, 3 allocs/op. The generator run uses seeded synthetic data only.
+Coverage: `internal/edge` 88.6% and `internal/sim` 88.2% in the final `go test ./... -cover` run; `pkg/codec` coverage is 88.3%. The iterative Douglas–Peucker microbenchmark on 120 points measured 33,687 ns/op, 5,248 B/op, 3 allocs/op. The generator run uses seeded synthetic data only.
+
+Live worker smoke: an accelerated 40-vehicle demo run completed 432,000 simulated ticks across persistent shard workers, wrote 40 evaluator labels, and delivered all 23 generated safety frames. This smoke used `--speedup 10800` to keep validation short; it is not a load or latency claim.
 
 Limitations: this evidence is simulator-only; it does not measure gateway/integrity/brain throughput, actual Kafka/Redpanda transport, Parquet/DB seeding, or detector precision/recall. Scripted A1 is time-compressed for the demo, and the event-level late-upload marker is not a detector retraction test.
