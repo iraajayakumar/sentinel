@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package sentinel.v1;
+
+option go_package = "github.com/iraajayakumar/sentinel/gen/sentinelv1";
+
+enum AlertSeverity {
+  ALERT_SEVERITY_UNSPECIFIED = 0;
+  ALERT_SEVERITY_LOW = 1;
+  ALERT_SEVERITY_MEDIUM = 2;
+  ALERT_SEVERITY_HIGH = 3;
+}
+
+enum AlertStatus {
+  ALERT_STATUS_UNSPECIFIED = 0;
+  ALERT_STATUS_OPEN = 1;
+  ALERT_STATUS_CONFIRMED = 2;
+  ALERT_STATUS_RETRACTED = 3;
+  ALERT_STATUS_RESOLVED = 4;
+}
+
+message Alert {
+  string id = 1;
+  string vin = 2;
+  string rule = 3;
+  AlertSeverity severity = 4;
+  AlertStatus status = 5;
+  string reason = 6;
+  bytes evidence_json = 7;
+  int64 first_event_ts = 8;
+  int64 detected_at_ts = 9;
+  int64 latency_ms = 10;
+}

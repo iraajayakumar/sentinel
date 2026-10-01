@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package sentinel.v1;
+
+option go_package = "github.com/iraajayakumar/sentinel/gen/sentinelv1";
+
+enum EventType {
+  EVENT_TYPE_UNSPECIFIED = 0;
+  EVENT_TYPE_NONE = 1;
+  EVENT_TYPE_HARSH_BRAKE = 2;
+  EVENT_TYPE_HARSH_ACCEL = 3;
+  EVENT_TYPE_IGN_ON = 4;
+  EVENT_TYPE_IGN_OFF = 5;
+  EVENT_TYPE_DTC_SET = 6;
+}
+
+message CanonicalEvent {
+  string vin = 1;
+  string tenant_id = 2;
+  int64 ts_ms = 3;
+  int32 lat_e6 = 4;
+  int32 lon_e6 = 5;
+  float speed_kmh = 6;
+  int64 odo_m = 7;
+  bool ignition = 8;
+  repeated string dtc = 9;
+  EventType evt = 10;
+  uint64 seq = 11;
+  uint32 dialect = 12;
+  int64 ingest_ts_ms = 13;
+  bool late = 14;
+  bool synthetic_heartbeat = 15;
+}
+
+message DeadLetter {
+  string reason = 1;
+  bytes original = 2;
+  int32 partition = 3;
+  int64 offset = 4;
+}

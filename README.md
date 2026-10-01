@@ -12,3 +12,6 @@ Helper: `.\scripts\dev.ps1 help`
 
 ## Status
 See [`docs/FEATURES.md`](docs/FEATURES.md).
+
+## Go and Protobuf development
+Run `\.\scripts\dev.ps1 test` for `go vet ./...` and `go test ./... -cover` (the local Windows workflow does not use `-race`; CI owns race testing). Generate Go bindings with `buf generate` or `\.\scripts\dev.ps1 buf-generate`, and lint schemas with `\.\scripts\dev.ps1 buf-lint`. Install `protoc-gen-go` and make it available on `PATH` before generation.

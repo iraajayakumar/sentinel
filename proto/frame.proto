@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package sentinel.v1;
+
+option go_package = "github.com/iraajayakumar/sentinel/gen/sentinelv1";
+
+import "proto/event.proto";
+
+enum FrameKind {
+  FRAME_KIND_UNSPECIFIED = 0;
+  FRAME_KIND_SAMPLES = 1;
+  FRAME_KIND_HEARTBEAT = 2;
+  FRAME_KIND_CRITICAL = 3;
+}
+
+message Frame {
+  string vin = 1;
+  uint32 dialect = 2;
+  uint32 schema_version = 3;
+  uint64 seq_start = 4;
+  uint64 seq_end = 5;
+  FrameKind kind = 6;
+  int64 base_ts_ms = 7;
+  int32 base_lat_e6 = 8;
+  int32 base_lon_e6 = 9;
+  int64 base_odo_m = 10;
+  bytes packed = 11;
+  repeated string dtc = 12;
+  EventType evt = 13;
+}
