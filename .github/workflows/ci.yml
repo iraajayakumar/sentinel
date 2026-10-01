@@ -93,7 +93,6 @@ jobs:
     # Builds and scans images, pushes to GHCR on main and tags. Layer caching keeps this fast.
     needs: [go]
     runs-on: ubuntu-latest
-    if: hashFiles('infra/docker/*.Dockerfile') != ''
     strategy:
       matrix:
         service: [gateway, integrity, brain, simulator, api, web]
