@@ -1,0 +1,36 @@
+# secrets and local env
+.env
+infra/secrets/*
+!infra/secrets/.gitkeep
+*.pem
+*.key
+*.crt
+# generated data (never commit big data)
+data/*
+!data/.gitkeep
+*.parquet
+*.pb.bin
+# go
+bin/
+*.exe
+*.test
+*.out
+coverage.*
+# node
+node_modules/
+web/dist/
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+# editor / os
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+# terraform
+.terraform/
+*.tfstate*

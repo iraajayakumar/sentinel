@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  # Services run either natively (host.docker.internal) or in compose (service names).
+  # Each Go service exposes /metrics on its own port. Adjust when services are added.
+  - job_name: sentinel-native
+    static_configs:
+      - targets: ["host.docker.internal:9101", "host.docker.internal:9102", "host.docker.internal:9103", "host.docker.internal:9104", "host.docker.internal:9105"]
+        labels: { env: native }
+  - job_name: sentinel-compose
+    static_configs:
+      - targets: ["gateway:9101", "integrity:9102", "brain:9103", "api:9104", "simulator:9105"]
+        labels: { env: compose }
+  - job_name: redpanda
+    static_configs:
+      - targets: ["redpanda:9644"]

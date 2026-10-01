@@ -1,0 +1,129 @@
+# Sentinel local stack. Tuned for a LOW-MEMORY machine (8 GB RAM total, ~5 GB given to WSL2).
+# Profiles:
+#   (default)  infra: redpanda, redis, postgres, clickhouse, minio
+#   obs        prometheus + grafana
+#   app        sentinel services (added stage by stage; built from ./infra/docker/*)
+# Usage: docker compose up -d                      -> infra only
+#        docker compose --profile obs up -d        -> infra + observability
+#        docker compose --profile app --profile obs up -d --build
+name: sentinel
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    <<: *restart
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=768M
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports: ["19092:19092"]
+    mem_limit: 1100m
+    volumes: ["redpanda-data:/var/lib/redpanda/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    <<: *restart
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--appendonly", "yes"]
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    mem_limit: 320m
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  postgres:
+    image: postgres:16-alpine
+    <<: *restart
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_only}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=8MB", "-c", "max_connections=100", "-c", "shared_preload_libraries=pg_stat_statements"]
+    ports: ["${POSTGRES_PORT:-5432}:5432"]
+    mem_limit: 512m
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro   # *.sql run once on an empty volume, in name order
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinel}"]
+      interval: 5s
+      retries: 12
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    <<: *restart
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sentinel}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me_local_only}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-sentinel}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports: ["${CLICKHOUSE_HTTP_PORT:-8123}:8123", "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"]
+    mem_limit: 1200m
+    ulimits: { nofile: { soft: 262144, hard: 262144 } }
+    volumes:
+      - ch-data:/var/lib/clickhouse
+      - ./infra/clickhouse/low-mem.xml:/etc/clickhouse-server/config.d/low-mem.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      retries: 12
+
+  #minio:
+  #  image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+  #  <<: *restart
+  #  command: ["server", "/data", "--address", ":9001", "--console-address", ":9002"]
+  #  environment:
+  #    MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sentinel}
+  #    MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change_me_local_only}
+  #  ports: ["${MINIO_API_PORT:-9001}:9001", "${MINIO_CONSOLE_PORT:-9002}:9002"]
+  #  mem_limit: 256m
+  #  volumes: ["minio-data:/data"]
+
+  prometheus:
+    profiles: ["obs"]
+    image: prom/prometheus:v2.54.1
+    <<: *restart
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    ports: ["9090:9090"]
+    mem_limit: 256m
+    volumes: ["./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  grafana:
+    profiles: ["obs"]
+    image: grafana/grafana:11.2.0
+    <<: *restart
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports: ["3001:3000"]
+    mem_limit: 256m
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  # --- App services are added in the stage prompts (profile: app). Do not remove this note. ---
+
+volumes:
+  redpanda-data:
+  redis-data:
+  pg-data:
+  ch-data:
+#  minio-data:

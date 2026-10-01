@@ -1,0 +1,124 @@
+name: ci
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - name: vet
+        run: go vet ./...
+      - name: unit tests with race detector and coverage
+        run: go test ./... -race -covermode=atomic -coverprofile=coverage.out
+      - name: coverage summary
+        run: go tool cover -func=coverage.out | tail -n 1
+      - uses: actions/upload-artifact@v4
+        with: { name: go-coverage, path: coverage.out }
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: install and test
+        if: hashFiles('services/api/requirements.txt') != ''
+        working-directory: services/api
+        run: |
+          pip install -r requirements.txt
+          pip install ruff pytest pytest-cov
+          ruff check .
+          pytest --cov=app --cov-report=xml --cov-report=term-missing
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('services/api/coverage.xml') != ''
+        with: { name: py-coverage, path: services/api/coverage.xml }
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: build
+        if: hashFiles('web/package.json') != ''
+        working-directory: web
+        run: |
+          npm ci
+          npm run lint --if-present
+          npm run build
+
+  integration:
+    # Real broker + databases via service containers / Testcontainers. Tests live under tests/e2e and are tagged `integration`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - name: integration tests
+        run: go test ./... -tags=integration -count=1 -timeout 15m
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep (SAST)
+        run: |
+          pip install semgrep
+          semgrep --config auto --error --severity ERROR --sarif --output semgrep.sarif . || true
+          semgrep --config auto --severity ERROR .
+      - name: Trivy filesystem scan (dependencies, secrets, IaC)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          format: table
+          exit-code: "0"   # report-only until baseline is clean; flip to "1" before submission
+      - name: SBOM
+        uses: anchore/sbom-action@v0
+        with: { path: ., format: spdx-json, artifact-name: sbom.spdx.json }
+
+  images:
+    # Builds and scans images, pushes to GHCR on main and tags. Layer caching keeps this fast.
+    needs: [go]
+    runs-on: ubuntu-latest
+    if: hashFiles('infra/docker/*.Dockerfile') != ''
+    strategy:
+      matrix:
+        service: [gateway, integrity, brain, simulator, api, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: build
+        if: hashFiles(format('infra/docker/{0}.Dockerfile', matrix.service)) != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/${{ matrix.service }}.Dockerfile
+          push: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+          tags: ghcr.io/${{ github.repository }}/${{ matrix.service }}:${{ github.sha }},ghcr.io/${{ github.repository }}/${{ matrix.service }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          load: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+      - name: Trivy image scan
+        if: hashFiles(format('infra/docker/{0}.Dockerfile', matrix.service)) != ''
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}/${{ matrix.service }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+        continue-on-error: true
