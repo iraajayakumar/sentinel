@@ -285,12 +285,37 @@ func live(options options, output io.Writer) error {
 	}
 	defer writer.close()
 	clockState := clock.NewSimulated(fleet.Start)
-	events := make([]sim.Event, 0, options.vehicles/fleet.Shards+1)
-	rawBuffer := make([]byte, 0, 512)
 	result := &totals{}
-	packetBuffers := make([][]sim.Event, fleet.Shards)
-	for shard := range packetBuffers {
-		packetBuffers[shard] = make([]sim.Event, 0, 64)
+	requests := make([]chan time.Time, fleet.Shards)
+	finished := make(chan struct{}, fleet.Shards)
+	var sinkMu sync.Mutex
+	var workers sync.WaitGroup
+	for shard := range requests {
+		requests[shard] = make(chan time.Time)
+		workers.Add(1)
+		go func(shard int) {
+			defer workers.Done()
+			events := make([]sim.Event, 0, options.vehicles/fleet.Shards+1)
+			rawBuffer := make([]byte, 0, 512)
+			packetBuffer := make([]sim.Event, 0, 64)
+			for timestamp := range requests[shard] {
+				events = fleet.StepShard(shard, timestamp, events[:0])
+				for _, event := range events {
+					if event.Drop {
+						result.events.Add(1)
+						continue
+					}
+					rawBuffer, packetBuffer = processEvent(event, &agents[event.Index], result, writer, options, &sinkMu, rawBuffer, chaoses[shard], packetBuffer)
+				}
+				finished <- struct{}{}
+			}
+			if chaos := chaoses[shard]; chaos != nil {
+				packetBuffer = chaos.Flush(packetBuffer[:0])
+				for _, packet := range packetBuffer {
+					writeFrame(packet.Frame, packet.Ignition, result, writer, options, &sinkMu)
+				}
+			}
+		}(shard)
 	}
 	started := time.Now()
 	stop := make(chan os.Signal, 1)
@@ -302,15 +327,11 @@ func live(options options, output io.Writer) error {
 liveLoop:
 	for tick := 0; options.mode != "demo" || tick < steps; tick++ {
 		timestamp := clockState.Now()
-		for shard := 0; shard < fleet.Shards; shard++ {
-			events = fleet.StepShard(shard, timestamp, events[:0])
-			for _, event := range events {
-				if event.Drop {
-					result.events.Add(1)
-					continue
-				}
-				rawBuffer, packetBuffers[shard] = processEvent(event, &agents[event.Index], result, writer, options, nil, rawBuffer, chaoses[shard], packetBuffers[shard])
-			}
+		for _, request := range requests {
+			request <- timestamp
+		}
+		for range requests {
+			<-finished
 		}
 		clockState.Advance(time.Second)
 		if options.mode == "demo" && (tick+1)%options.speedup != 0 {
@@ -326,15 +347,10 @@ liveLoop:
 			}
 		}
 	}
-	for shard, chaos := range chaoses {
-		if chaos == nil {
-			continue
-		}
-		packetBuffers[shard] = chaos.Flush(packetBuffers[shard][:0])
-		for _, packet := range packetBuffers[shard] {
-			writeFrame(packet.Frame, packet.Ignition, result, writer, options, nil)
-		}
+	for _, request := range requests {
+		close(request)
 	}
+	workers.Wait()
 	if err := writer.flush(); err != nil {
 		return err
 	}
