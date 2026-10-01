@@ -41,6 +41,7 @@ func NewNetworkChaos(config ChaosConfig) (*NetworkChaos, error) {
 // buffering to one event. Runtime and retained memory are O(w+b), with w the
 // configured reorder window and b the maximum dropout burst length.
 func (chaos *NetworkChaos) Deliver(event Event, dst []Event) []Event {
+	dst = chaos.releaseExpired(event.Timestamp, dst)
 	if chaos.dropoutTicks > 0 || (chaos.config.MaxBurstTicks > 0 && chaos.random.Float64() < chaos.config.DropoutProbability) {
 		if chaos.dropoutTicks == 0 {
 			chaos.dropoutTicks = chaos.config.MinBurstTicks
@@ -69,6 +70,20 @@ func (chaos *NetworkChaos) Deliver(event Event, dst []Event) []Event {
 		for range copies {
 			dst = append(dst, event)
 		}
+	}
+	return dst
+}
+
+func (chaos *NetworkChaos) releaseExpired(now time.Time, dst []Event) []Event {
+	window := chaos.config.ReorderWindow
+	count := 0
+	for count < len(chaos.reorder) && now.Sub(chaos.reorder[count].Timestamp) >= window {
+		dst = append(dst, chaos.reorder[count])
+		count++
+	}
+	if count > 0 {
+		copy(chaos.reorder, chaos.reorder[count:])
+		chaos.reorder = chaos.reorder[:len(chaos.reorder)-count]
 	}
 	return dst
 }

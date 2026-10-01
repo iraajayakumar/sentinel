@@ -40,6 +40,25 @@ func TestNetworkChaosIsSeededBoundedAndUploadsDropoutLate(t *testing.T) {
 	}
 }
 
+func TestReorderWindowReleasesPacketsByEventTime(t *testing.T) {
+	chaos, err := NewNetworkChaos(ChaosConfig{Seed: 1, DelayProbability: 1, ReorderWindow: 2 * time.Second, ShiftBurstMultiplier: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output []Event
+	for sequence := uint64(1); sequence <= 3; sequence++ {
+		event := Event{Seq: sequence, Timestamp: time.Unix(int64(sequence-1), 0)}
+		output = chaos.Deliver(event, output[:0])
+		if sequence == 3 && (len(output) != 1 || output[0].Seq != 1) {
+			t.Fatalf("expired packet release = %#v", output)
+		}
+	}
+	output = chaos.Flush(output[:0])
+	if len(output) != 2 || output[0].Seq != 2 || output[1].Seq != 3 {
+		t.Fatalf("flush order = %#v", output)
+	}
+}
+
 func runChaos(chaos *NetworkChaos, count int) []Event {
 	output := make([]Event, 0, count*2)
 	for index := 0; index < count; index++ {
