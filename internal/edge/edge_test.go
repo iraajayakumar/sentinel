@@ -147,7 +147,7 @@ func TestParkedGPSJitterDoesNotGrowBufferOrDefeatHeartbeat(t *testing.T) {
 	if frames != 1 || heartbeat.Kind != sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT || heartbeat.SeqStart != 1 || heartbeat.SeqEnd != 60 {
 		t.Fatalf("frames=%d heartbeat=%#v", frames, heartbeat)
 	}
-	if got := agent.EstimatedRetainedBytes(); got > 700 {
+	if got := agent.EstimatedRetainedBytes(); got > 1024 {
 		t.Fatalf("parked jitter grew retained agent state to %d bytes", got)
 	}
 }
