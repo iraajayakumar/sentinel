@@ -1,13 +1,16 @@
 package dtc
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestParse(t *testing.T) {
 	tests := []struct {
-		value string
-		sys   string
-		maker bool
-		valid bool
+		value        string
+		system       string
+		manufacturer bool
+		valid        bool
 	}{
 		{"P0301", "powertrain", false, true},
 		{"C1A2F", "chassis", true, true},
@@ -21,10 +24,34 @@ func TestParse(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.value, func(t *testing.T) {
 			got, ok := Parse(test.value)
-			if ok != test.valid || (ok && (got.System != test.sys || got.ManufacturerSpecific != test.maker)) {
+			if ok != test.valid || ok && (got.System != test.system || got.ManufacturerSpecific != test.manufacturer) {
 				t.Fatalf("Parse(%q) = %#v, %v", test.value, got, ok)
 			}
 		})
+	}
+}
+
+func TestPackUnpack(t *testing.T) {
+	want := []string{"P0301", "C1A2F", "B3FFF", "U2000"}
+	packed, err := Pack(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packed) != len(want)*2 {
+		t.Fatalf("packed length = %d", len(packed))
+	}
+	got, err := Unpack(packed)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Unpack = %v, %v; want %v", got, err, want)
+	}
+}
+
+func TestPackRejectsInvalidAndUnpackRejectsOddLength(t *testing.T) {
+	if _, err := Pack([]string{"X1234"}); err == nil {
+		t.Fatal("invalid code packed")
+	}
+	if _, err := Unpack([]byte{0x01}); err != ErrMalformedPacked {
+		t.Fatalf("odd packed payload error = %v", err)
 	}
 }
 

@@ -74,22 +74,28 @@ func (FrameKind) EnumDescriptor() ([]byte, []int) {
 }
 
 type Frame struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Vin           string                 `protobuf:"bytes,1,opt,name=vin,proto3" json:"vin,omitempty"`
-	Dialect       uint32                 `protobuf:"varint,2,opt,name=dialect,proto3" json:"dialect,omitempty"`
-	SchemaVersion uint32                 `protobuf:"varint,3,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	SeqStart      uint64                 `protobuf:"varint,4,opt,name=seq_start,json=seqStart,proto3" json:"seq_start,omitempty"`
-	SeqEnd        uint64                 `protobuf:"varint,5,opt,name=seq_end,json=seqEnd,proto3" json:"seq_end,omitempty"`
-	Kind          FrameKind              `protobuf:"varint,6,opt,name=kind,proto3,enum=sentinel.v1.FrameKind" json:"kind,omitempty"`
-	BaseTsMs      int64                  `protobuf:"varint,7,opt,name=base_ts_ms,json=baseTsMs,proto3" json:"base_ts_ms,omitempty"`
-	BaseLatE6     int32                  `protobuf:"varint,8,opt,name=base_lat_e6,json=baseLatE6,proto3" json:"base_lat_e6,omitempty"`
-	BaseLonE6     int32                  `protobuf:"varint,9,opt,name=base_lon_e6,json=baseLonE6,proto3" json:"base_lon_e6,omitempty"`
-	BaseOdoM      int64                  `protobuf:"varint,10,opt,name=base_odo_m,json=baseOdoM,proto3" json:"base_odo_m,omitempty"`
-	Packed        []byte                 `protobuf:"bytes,11,opt,name=packed,proto3" json:"packed,omitempty"`
-	Dtc           []string               `protobuf:"bytes,12,rep,name=dtc,proto3" json:"dtc,omitempty"`
-	Evt           EventType              `protobuf:"varint,13,opt,name=evt,proto3,enum=sentinel.v1.EventType" json:"evt,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Vin              string                 `protobuf:"bytes,1,opt,name=vin,proto3" json:"vin,omitempty"`
+	Dialect          uint32                 `protobuf:"varint,2,opt,name=dialect,proto3" json:"dialect,omitempty"`
+	SchemaVersion    uint32                 `protobuf:"varint,3,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	SeqStart         uint64                 `protobuf:"varint,4,opt,name=seq_start,json=seqStart,proto3" json:"seq_start,omitempty"`
+	SeqEnd           uint64                 `protobuf:"varint,5,opt,name=seq_end,json=seqEnd,proto3" json:"seq_end,omitempty"`
+	Kind             FrameKind              `protobuf:"varint,6,opt,name=kind,proto3,enum=sentinel.v1.FrameKind" json:"kind,omitempty"`
+	BaseTsMs         int64                  `protobuf:"varint,7,opt,name=base_ts_ms,json=baseTsMs,proto3" json:"base_ts_ms,omitempty"`
+	BaseLatE6        int32                  `protobuf:"varint,8,opt,name=base_lat_e6,json=baseLatE6,proto3" json:"base_lat_e6,omitempty"`
+	BaseLonE6        int32                  `protobuf:"varint,9,opt,name=base_lon_e6,json=baseLonE6,proto3" json:"base_lon_e6,omitempty"`
+	BaseOdoM         int64                  `protobuf:"varint,10,opt,name=base_odo_m,json=baseOdoM,proto3" json:"base_odo_m,omitempty"`
+	Packed           []byte                 `protobuf:"bytes,11,opt,name=packed,proto3" json:"packed,omitempty"`
+	Dtc              []string               `protobuf:"bytes,12,rep,name=dtc,proto3" json:"dtc,omitempty"`
+	Evt              EventType              `protobuf:"varint,13,opt,name=evt,proto3,enum=sentinel.v1.EventType" json:"evt,omitempty"`
+	SpeedValue       float32                `protobuf:"fixed32,14,opt,name=speed_value,json=speedValue,proto3" json:"speed_value,omitempty"`
+	Ignition         bool                   `protobuf:"varint,15,opt,name=ignition,proto3" json:"ignition,omitempty"`
+	SampleSeq        []uint64               `protobuf:"varint,16,rep,packed,name=sample_seq,json=sampleSeq,proto3" json:"sample_seq,omitempty"`
+	PackedDtc        []byte                 `protobuf:"bytes,17,opt,name=packed_dtc,json=packedDtc,proto3" json:"packed_dtc,omitempty"`
+	SampleSpeedValue []float32              `protobuf:"fixed32,18,rep,packed,name=sample_speed_value,json=sampleSpeedValue,proto3" json:"sample_speed_value,omitempty"`
+	SampleIgnition   []bool                 `protobuf:"varint,19,rep,packed,name=sample_ignition,json=sampleIgnition,proto3" json:"sample_ignition,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Frame) Reset() {
@@ -213,11 +219,53 @@ func (x *Frame) GetEvt() EventType {
 	return EventType_EVENT_TYPE_UNSPECIFIED
 }
 
+func (x *Frame) GetSpeedValue() float32 {
+	if x != nil {
+		return x.SpeedValue
+	}
+	return 0
+}
+
+func (x *Frame) GetIgnition() bool {
+	if x != nil {
+		return x.Ignition
+	}
+	return false
+}
+
+func (x *Frame) GetSampleSeq() []uint64 {
+	if x != nil {
+		return x.SampleSeq
+	}
+	return nil
+}
+
+func (x *Frame) GetPackedDtc() []byte {
+	if x != nil {
+		return x.PackedDtc
+	}
+	return nil
+}
+
+func (x *Frame) GetSampleSpeedValue() []float32 {
+	if x != nil {
+		return x.SampleSpeedValue
+	}
+	return nil
+}
+
+func (x *Frame) GetSampleIgnition() []bool {
+	if x != nil {
+		return x.SampleIgnition
+	}
+	return nil
+}
+
 var File_proto_frame_proto protoreflect.FileDescriptor
 
 const file_proto_frame_proto_rawDesc = "" +
 	"\n" +
-	"\x11proto/frame.proto\x12\vsentinel.v1\x1a\x11proto/event.proto\"\x8c\x03\n" +
+	"\x11proto/frame.proto\x12\vsentinel.v1\x1a\x11proto/event.proto\"\xde\x04\n" +
 	"\x05Frame\x12\x10\n" +
 	"\x03vin\x18\x01 \x01(\tR\x03vin\x12\x18\n" +
 	"\adialect\x18\x02 \x01(\rR\adialect\x12%\n" +
@@ -234,7 +282,16 @@ const file_proto_frame_proto_rawDesc = "" +
 	" \x01(\x03R\bbaseOdoM\x12\x16\n" +
 	"\x06packed\x18\v \x01(\fR\x06packed\x12\x10\n" +
 	"\x03dtc\x18\f \x03(\tR\x03dtc\x12(\n" +
-	"\x03evt\x18\r \x01(\x0e2\x16.sentinel.v1.EventTypeR\x03evt*r\n" +
+	"\x03evt\x18\r \x01(\x0e2\x16.sentinel.v1.EventTypeR\x03evt\x12\x1f\n" +
+	"\vspeed_value\x18\x0e \x01(\x02R\n" +
+	"speedValue\x12\x1a\n" +
+	"\bignition\x18\x0f \x01(\bR\bignition\x12\x1d\n" +
+	"\n" +
+	"sample_seq\x18\x10 \x03(\x04R\tsampleSeq\x12\x1d\n" +
+	"\n" +
+	"packed_dtc\x18\x11 \x01(\fR\tpackedDtc\x12,\n" +
+	"\x12sample_speed_value\x18\x12 \x03(\x02R\x10sampleSpeedValue\x12'\n" +
+	"\x0fsample_ignition\x18\x13 \x03(\bR\x0esampleIgnition*r\n" +
 	"\tFrameKind\x12\x1a\n" +
 	"\x16FRAME_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12FRAME_KIND_SAMPLES\x10\x01\x12\x18\n" +

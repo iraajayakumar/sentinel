@@ -119,7 +119,96 @@ services:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
-  # --- App services are added in the stage prompts (profile: app). Do not remove this note. ---
+  gateway:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: infra/docker/gateway.Dockerfile
+    <<: *restart
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      GATEWAY_ADDR: :8443
+      GATEWAY_METRICS_ADDR: :9101
+      TLS_CA_PATH: /run/secrets/ca.crt
+      TLS_SERVER_CERT: /run/secrets/gateway.crt
+      TLS_SERVER_KEY: /run/secrets/gateway.key
+    ports: ["8443:8443", "9101:9101"]
+    volumes: ["./infra/secrets:/run/secrets:ro"]
+    depends_on:
+      redpanda: { condition: service_healthy }
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://127.0.0.1:9101/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  simulator:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: infra/docker/simulator.Dockerfile
+    <<: *restart
+    command:
+      - live
+      - --mode
+      - demo
+      - --vehicles
+      - "10"
+      - --sink
+      - http
+      - --target
+      - https://gateway:8443/v1/frames
+      - --client-cert
+      - /run/secrets/oem-alpha.crt
+      - --client-key
+      - /run/secrets/oem-alpha.key
+      - --client-ca
+      - /run/secrets/ca.crt
+      - --manifest
+      - /app/data/fleet.jsonl
+    environment:
+      SIM_SEED: ${SIM_SEED:-42}
+      SIM_SPEEDUP: ${SIM_SPEEDUP:-60}
+      SIM_METRICS_ADDR: :9105
+    ports: ["9105:9105"]
+    volumes:
+      - "./infra/secrets:/run/secrets:ro"
+      - "./data:/app/data"
+    depends_on:
+      gateway: { condition: service_healthy }
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://127.0.0.1:9105/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  integrity:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: infra/docker/integrity.Dockerfile
+    <<: *restart
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-12}
+      SIM_FLEET_MANIFEST: /app/data/fleet.jsonl
+      INTEGRITY_METRICS_ADDR: :9102
+      INTEGRITY_ADMIN_TOKEN: ${INTEGRITY_ADMIN_TOKEN:-}
+      INTEGRITY_QUEUE_CAPACITY: ${INTEGRITY_QUEUE_CAPACITY:-256}
+      INTEGRITY_LATENESS_MS: ${INTEGRITY_LATENESS_MS:-30000}
+    ports: ["9102:9102"]
+    volumes: ["./data:/app/data:ro"]
+    depends_on:
+      redpanda: { condition: service_healthy }
+      simulator: { condition: service_healthy }
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "/healthcheck", "http://127.0.0.1:9102/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
 
 volumes:
   redpanda-data:

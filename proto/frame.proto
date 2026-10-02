@@ -27,4 +27,10 @@ message Frame {
   bytes packed = 11;
   repeated string dtc = 12;
   EventType evt = 13;
+  float speed_value = 14;
+  bool ignition = 15;
+  repeated uint64 sample_seq = 16;
+  bytes packed_dtc = 17;
+  repeated float sample_speed_value = 18;
+  repeated bool sample_ignition = 19;
 }

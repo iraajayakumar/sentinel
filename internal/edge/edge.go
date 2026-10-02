@@ -7,6 +7,7 @@ import (
 
 	"github.com/iraajayakumar/sentinel/gen/sentinelv1"
 	"github.com/iraajayakumar/sentinel/pkg/codec"
+	dtccode "github.com/iraajayakumar/sentinel/pkg/dtc"
 )
 
 var ErrInvalidConfig = errors.New("invalid edge configuration")
@@ -39,30 +40,41 @@ type Output struct {
 }
 
 type Agent struct {
-	config        Config
-	sequence      uint64
-	windowStart   uint64
-	pending       []codec.Sample
-	lastTick      Tick
-	hasTick       bool
-	lastEmitted   Tick
-	hasEmitted    bool
-	lastHeartbeat uint64
-	lastErrorM    float64
+	config          Config
+	sequence        uint64
+	windowStart     uint64
+	pending         []codec.Sample
+	lastTick        Tick
+	hasTick         bool
+	lastEmitted     Tick
+	pendingSeq      []uint64
+	pendingSpeed    []float32
+	pendingIgnition []bool
+	hasEmitted      bool
+	lastHeartbeat   uint64
+	lastErrorM      float64
+	origin          codec.Sample
+	hasOrigin       bool
 }
 
 func New(config Config) (*Agent, error) {
 	if config.VIN == "" || config.PositionThresholdM < 0 || config.SpeedThresholdKmh < 0 || config.SoCThresholdPct < 0 || config.EpsilonM < 0 || config.FlushTicks == 0 || config.HeartbeatTicks == 0 {
 		return nil, ErrInvalidConfig
 	}
-	return &Agent{config: config, pending: make([]codec.Sample, 0, config.FlushTicks)}, nil
+	return &Agent{
+		config: config, pending: make([]codec.Sample, 0, config.FlushTicks), pendingSeq: make([]uint64, 0, config.FlushTicks),
+		pendingSpeed: make([]float32, 0, config.FlushTicks), pendingIgnition: make([]bool, 0, config.FlushTicks),
+	}, nil
 }
 
-// Push advances sequence for every input tick. It emits at most two frames: a
 // pending ordinary window and the current safety event. Normal processing is
 // O(n log n) average and O(n^2) worst for n buffered points; storage is O(n).
 func (agent *Agent) Push(tick Tick) Output {
 	agent.sequence++
+	if !agent.hasOrigin {
+		agent.origin, agent.hasOrigin = tick.Sample, true
+	}
+	agent.lastTick, agent.hasTick = tick, true
 	if agent.windowStart == 0 {
 		agent.windowStart = agent.sequence
 	}
@@ -72,18 +84,17 @@ func (agent *Agent) Push(tick Tick) Output {
 			output.Frames[output.Count] = frame
 			output.Count++
 		}
-		output.Frames[output.Count] = agent.frame([]codec.Sample{tick.Sample}, agent.sequence, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_CRITICAL, tick.Event, tick.DTC)
+		output.Frames[output.Count] = agent.frame([]codec.Sample{tick.Sample}, []uint64{agent.sequence}, []float32{float32(tick.SpeedKmh)}, []bool{tick.Ignition}, agent.sequence, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_CRITICAL, tick.Event, tick.DTC)
 		output.Count++
 		agent.remember(tick)
 		agent.resetWindow(agent.sequence + 1)
 		return output
 	}
-	agent.lastTick, agent.hasTick = tick, true
 	windowAge := agent.sequence - agent.windowStart + 1
 	unchangedParked := agent.hasEmitted && !tick.Ignition && !agent.lastEmitted.Ignition && math.Abs(tick.SpeedKmh-agent.lastEmitted.SpeedKmh) < agent.config.SpeedThresholdKmh && math.Abs(tick.SoCPct-agent.lastEmitted.SoCPct) < agent.config.SoCThresholdPct && equalStrings(tick.DTC, agent.lastEmitted.DTC)
 	if unchangedParked {
 		if windowAge >= agent.config.HeartbeatTicks && agent.sequence-agent.lastHeartbeat >= agent.config.HeartbeatTicks {
-			frame := agent.frame([]codec.Sample{tick.Sample}, agent.windowStart, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
+			frame := agent.frame([]codec.Sample{tick.Sample}, []uint64{agent.sequence}, []float32{float32(tick.SpeedKmh)}, []bool{tick.Ignition}, agent.windowStart, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
 			output.Frames[output.Count] = frame
 			output.Count++
 			agent.lastHeartbeat = agent.sequence
@@ -95,10 +106,13 @@ func (agent *Agent) Push(tick Tick) Output {
 	emit := agent.shouldEmit(tick)
 	if emit {
 		agent.pending = append(agent.pending, tick.Sample)
+		agent.pendingSeq = append(agent.pendingSeq, agent.sequence)
+		agent.pendingSpeed = append(agent.pendingSpeed, float32(tick.SpeedKmh))
+		agent.pendingIgnition = append(agent.pendingIgnition, tick.Ignition)
 		agent.remember(tick)
 	}
 	if !tick.Ignition && !emit && windowAge >= agent.config.HeartbeatTicks && agent.sequence-agent.lastHeartbeat >= agent.config.HeartbeatTicks {
-		frame := agent.frame([]codec.Sample{tick.Sample}, agent.windowStart, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
+		frame := agent.frame([]codec.Sample{tick.Sample}, []uint64{agent.sequence}, []float32{float32(tick.SpeedKmh)}, []bool{tick.Ignition}, agent.windowStart, agent.sequence, sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
 		output.Frames[output.Count] = frame
 		output.Count++
 		agent.lastHeartbeat = agent.sequence
@@ -137,11 +151,21 @@ func (agent *Agent) flush(seqEnd uint64) (*sentinelv1.Frame, bool) {
 	}
 	if len(agent.pending) == 0 {
 		agent.pending = append(agent.pending, agent.lastTick.Sample)
+		agent.pendingSeq = append(agent.pendingSeq, seqEnd)
+		agent.pendingSpeed = append(agent.pendingSpeed, float32(agent.lastTick.SpeedKmh))
+		agent.pendingIgnition = append(agent.pendingIgnition, agent.lastTick.Ignition)
 	}
 	samples := simplify(agent.pending, agent.config.EpsilonM)
+	retained := retainedIndices(agent.pending, samples)
+	sampleSeq := selectUint64(agent.pendingSeq, retained)
+	sampleSpeed := selectFloat32(agent.pendingSpeed, retained)
+	sampleIgnition := selectBool(agent.pendingIgnition, retained)
 	agent.lastErrorM = maxReconstructionError(agent.pending, samples)
-	frame := agent.frame(samples, agent.windowStart, seqEnd, sentinelv1.FrameKind_FRAME_KIND_SAMPLES, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
+	frame := agent.frame(samples, sampleSeq, sampleSpeed, sampleIgnition, agent.windowStart, seqEnd, sentinelv1.FrameKind_FRAME_KIND_SAMPLES, sentinelv1.EventType_EVENT_TYPE_UNSPECIFIED, nil)
 	agent.pending = agent.pending[:0]
+	agent.pendingSeq = agent.pendingSeq[:0]
+	agent.pendingSpeed = agent.pendingSpeed[:0]
+	agent.pendingIgnition = agent.pendingIgnition[:0]
 	return frame, true
 }
 
@@ -152,7 +176,7 @@ func (agent *Agent) LastMaxPositionErrorM() float64 { return agent.lastErrorM }
 // EstimatedRetainedBytes counts the agent value and its preallocated sample
 // window. It excludes allocator headers and shared configuration strings.
 func (agent *Agent) EstimatedRetainedBytes() uint64 {
-	return uint64(unsafe.Sizeof(*agent) + uintptr(cap(agent.pending))*unsafe.Sizeof(codec.Sample{}))
+	return uint64(unsafe.Sizeof(*agent) + uintptr(cap(agent.pending))*unsafe.Sizeof(codec.Sample{}) + uintptr(cap(agent.pendingSeq))*unsafe.Sizeof(uint64(0)) + uintptr(cap(agent.pendingSpeed))*unsafe.Sizeof(float32(0)) + uintptr(cap(agent.pendingIgnition))*unsafe.Sizeof(bool(false)))
 }
 
 // Decode reconstructs the retained points from a Frame in O(n) time and space.
@@ -160,7 +184,11 @@ func Decode(frame *sentinelv1.Frame) ([]codec.Sample, error) {
 	if frame == nil {
 		return nil, codec.ErrMalformed
 	}
-	return codec.UnpackSamples(frame.Packed)
+	samples, err := codec.UnpackSamples(frame.Packed)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDialect(frame, samples), nil
 }
 
 // Reconstruct linearly interpolates retained coordinates and odometer readings
@@ -204,22 +232,121 @@ func Reconstruct(frame *sentinelv1.Frame, timestamps []int64) ([]codec.Sample, e
 	return result, nil
 }
 
-func (agent *Agent) frame(samples []codec.Sample, seqStart, seqEnd uint64, kind sentinelv1.FrameKind, event sentinelv1.EventType, dtc []string) *sentinelv1.Frame {
+func (agent *Agent) frame(samples []codec.Sample, sampleSeq []uint64, sampleSpeed []float32, sampleIgnition []bool, seqStart, seqEnd uint64, kind sentinelv1.FrameKind, event sentinelv1.EventType, dtc []string) *sentinelv1.Frame {
+	wireSamples := make([]codec.Sample, len(samples))
+	copy(wireSamples, samples)
+	wireSpeeds := append([]float32(nil), sampleSpeed...)
+	for index := range wireSamples {
+		switch agent.config.Dialect {
+		case 2:
+			wireSpeeds[index] *= 0.6213712 * 10
+		case 3:
+			wireSpeeds[index] *= 100
+		}
+		switch agent.config.Dialect {
+		case 2:
+			wireSamples[index].TimestampMS /= 1000
+			wireSamples[index].OdoM = int64(math.Round(float64(wireSamples[index].OdoM) / 1609.344 * 10))
+		case 1:
+			wireSamples[index].OdoM = int64(math.Round(float64(wireSamples[index].OdoM) / 100))
+		case 3:
+			wireSamples[index].LatE6 = int32(math.Round(float64(wireSamples[index].LatE6-agent.origin.LatE6) / 10000))
+			wireSamples[index].LonE6 = int32(math.Round(float64(wireSamples[index].LonE6-agent.origin.LonE6) / 10000))
+		}
+	}
+	speedValue := float32(0)
+	ignition := false
+	if len(wireSpeeds) > 0 {
+		speedValue = wireSpeeds[len(wireSpeeds)-1]
+		ignition = sampleIgnition[len(sampleIgnition)-1]
+	}
 	frame := &sentinelv1.Frame{
 		Vin: agent.config.VIN, Dialect: agent.config.Dialect, SchemaVersion: agent.config.SchemaVersion,
-		SeqStart: seqStart, SeqEnd: seqEnd, Kind: kind, Evt: event, Dtc: append([]string(nil), dtc...),
-		Packed: codec.PackSamples(samples),
+		SeqStart: seqStart, SeqEnd: seqEnd, Kind: kind, Evt: event,
+		Packed: codec.PackSamples(wireSamples), SpeedValue: speedValue, Ignition: ignition, SampleSeq: append([]uint64(nil), sampleSeq...),
+		SampleSpeedValue: wireSpeeds, SampleIgnition: append([]bool(nil), sampleIgnition...),
+	}
+	if agent.config.Dialect == 3 {
+		if packedDTC, err := dtccode.Pack(dtc); err == nil {
+			frame.PackedDtc = packedDTC
+		} else {
+			frame.Dtc = append([]string(nil), dtc...)
+		}
+	} else {
+		frame.Dtc = append([]string(nil), dtc...)
 	}
 	if len(samples) != 0 {
-		frame.BaseTsMs, frame.BaseLatE6, frame.BaseLonE6, frame.BaseOdoM = samples[0].TimestampMS, samples[0].LatE6, samples[0].LonE6, samples[0].OdoM
+		frame.BaseTsMs, frame.BaseLatE6, frame.BaseLonE6, frame.BaseOdoM = wireSamples[0].TimestampMS, wireSamples[0].LatE6, wireSamples[0].LonE6, wireSamples[0].OdoM
+		if agent.config.Dialect == 3 {
+			frame.BaseLatE6, frame.BaseLonE6 = agent.origin.LatE6, agent.origin.LonE6
+		}
 	}
 	return frame
+}
+
+func decodeDialect(frame *sentinelv1.Frame, samples []codec.Sample) []codec.Sample {
+	for index := range samples {
+		switch frame.Dialect {
+		case 2:
+			samples[index].TimestampMS *= 1000
+			samples[index].OdoM = int64(math.Round(float64(samples[index].OdoM) / 10 * 1609.344))
+		case 1:
+			samples[index].OdoM *= 100
+		case 3:
+			samples[index].LatE6 = frame.BaseLatE6 + samples[index].LatE6*10000
+			samples[index].LonE6 = frame.BaseLonE6 + samples[index].LonE6*10000
+		}
+	}
+	return samples
 }
 
 func (agent *Agent) resetWindow(next uint64) {
 	agent.windowStart = next
 	agent.pending = agent.pending[:0]
+	agent.pendingSeq = agent.pendingSeq[:0]
+	agent.pendingSpeed = agent.pendingSpeed[:0]
+	agent.pendingIgnition = agent.pendingIgnition[:0]
 	agent.hasTick = false
+}
+
+func retainedIndices(source []codec.Sample, retained []codec.Sample) []int {
+	result := make([]int, 0, len(retained))
+	searchFrom := 0
+	for _, sample := range retained {
+		for searchFrom < len(source) && source[searchFrom] != sample {
+			searchFrom++
+		}
+		if searchFrom == len(source) {
+			return nil
+		}
+		result = append(result, searchFrom)
+		searchFrom++
+	}
+	return result
+}
+
+func selectUint64(source []uint64, indexes []int) []uint64 {
+	result := make([]uint64, len(indexes))
+	for index, sourceIndex := range indexes {
+		result[index] = source[sourceIndex]
+	}
+	return result
+}
+
+func selectFloat32(source []float32, indexes []int) []float32 {
+	result := make([]float32, len(indexes))
+	for index, sourceIndex := range indexes {
+		result[index] = source[sourceIndex]
+	}
+	return result
+}
+
+func selectBool(source []bool, indexes []int) []bool {
+	result := make([]bool, len(indexes))
+	for index, sourceIndex := range indexes {
+		result[index] = source[sourceIndex]
+	}
+	return result
 }
 
 // simplify uses an explicit stack so long tracks cannot exhaust the call stack.

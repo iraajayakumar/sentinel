@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -23,7 +24,14 @@ import (
 	"github.com/iraajayakumar/sentinel/internal/clock"
 	"github.com/iraajayakumar/sentinel/internal/edge"
 	"github.com/iraajayakumar/sentinel/internal/sim"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"google.golang.org/protobuf/proto"
+)
+
+var (
+	simEventsMetric = promauto.NewCounterVec(prometheus.CounterOpts{Name: "sim_events_total", Help: "Synthetic telemetry events generated."}, []string{"mode"})
+	simBytesMetric  = promauto.NewCounterVec(prometheus.CounterOpts{Name: "sim_bytes_total", Help: "Synthetic telemetry bytes emitted to configured sinks."}, []string{"mode"})
 )
 
 type options struct {
@@ -36,6 +44,11 @@ type options struct {
 	labels             string
 	minutes            int
 	path               string
+	target             string
+	clientCert         string
+	clientKey          string
+	clientCA           string
+	manifest           string
 	shards             int
 	chaos              bool
 	duplicateRate      float64
@@ -70,10 +83,11 @@ type totals struct {
 }
 
 type sinks struct {
-	frames io.Writer
-	raw    io.Writer
-	flush  func() error
-	close  func()
+	frames  io.Writer
+	raw     io.Writer
+	network *frameWriter
+	flush   func() error
+	close   func()
 }
 
 func main() {
@@ -122,6 +136,9 @@ func loadEnvironment(config *options) error {
 	for name, target := range map[string]*string{
 		"SIM_MODE": &config.mode, "SIM_OUTPUT": &config.output,
 		"SIM_SINK": &config.sink, "SIM_LABELS": &config.labels,
+		"SIM_TARGET": &config.target, "SIM_CLIENT_CERT": &config.clientCert,
+		"SIM_CLIENT_KEY": &config.clientKey, "SIM_CLIENT_CA": &config.clientCA,
+		"SIM_FLEET_MANIFEST": &config.manifest,
 	} {
 		if value := os.Getenv(name); value != "" {
 			*target = value
@@ -146,7 +163,7 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 	if command != "seed" && command != "live" && command != "bench" {
 		return fmt.Errorf("unknown subcommand %q", command)
 	}
-	options := options{vehicles: 100_000, mode: "load", output: "reduced", sink: "discard", speedup: 1, minutes: 1, path: "simulator.frames", shards: 16, reorderWindow: 20, burstMin: 2, burstMax: 20, duplicateRate: 0.02, reorderRate: 0.15, delayRate: 0.05, dropoutRate: 0.01}
+	options := options{vehicles: 100_000, mode: "load", output: "reduced", sink: "discard", speedup: 1, minutes: 1, path: "simulator.frames", target: "https://localhost:8443/v1/frames", clientCert: "infra/secrets/oem-alpha.crt", clientKey: "infra/secrets/oem-alpha.key", clientCA: "infra/secrets/ca.crt", manifest: "data/fleet.jsonl", shards: 16, reorderWindow: 20, burstMin: 2, burstMax: 20, duplicateRate: 0.02, reorderRate: 0.15, delayRate: 0.05, dropoutRate: 0.01}
 	if err := loadEnvironment(&options); err != nil {
 		return err
 	}
@@ -161,6 +178,11 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 	flags.StringVar(&options.labels, "labels", "", "ground-truth JSONL path")
 	flags.IntVar(&options.minutes, "minutes", options.minutes, "simulated minutes for bench")
 	flags.StringVar(&options.path, "file", options.path, "frame output path for file sink")
+	flags.StringVar(&options.target, "target", options.target, "gateway HTTPS URL for HTTP sink")
+	flags.StringVar(&options.clientCert, "client-cert", options.clientCert, "OEM client certificate path")
+	flags.StringVar(&options.clientKey, "client-key", options.clientKey, "OEM client key path")
+	flags.StringVar(&options.clientCA, "client-ca", options.clientCA, "gateway CA certificate path")
+	flags.StringVar(&options.manifest, "manifest", options.manifest, "fleet VIN-to-tenant JSONL manifest path")
 	flags.IntVar(&options.shards, "shards", options.shards, "simulator shard count")
 	flags.BoolVar(&options.chaos, "chaos", false, "impair reduced-frame delivery (default on in demo)")
 	flags.Float64Var(&options.duplicateRate, "duplicate-rate", 0.02, "frame duplication probability")
@@ -209,7 +231,9 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 		return errors.New("output must be raw, reduced, or both")
 	}
 	if options.sink != "discard" && options.sink != "file" {
-		return errors.New("this stage supports only discard and file sinks")
+		if options.sink != "http" && options.sink != "kafka" {
+			return errors.New("sink must be discard, file, http, or kafka")
+		}
 	}
 	if command == "bench" || command == "seed" {
 		return benchmark(options, stdout)
@@ -220,6 +244,9 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 func benchmark(options options, output io.Writer) error {
 	fleet, agents, err := setup(options)
 	if err != nil {
+		return err
+	}
+	if err := writeFleetManifest(options.manifest, fleet); err != nil {
 		return err
 	}
 	chaoses, err := newChaos(options, fleet.Shards)
@@ -275,6 +302,15 @@ func live(options options, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := writeFleetManifest(options.manifest, fleet); err != nil {
+		return err
+	}
+	metricsServer := startMetricsServer()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = metricsServer.Shutdown(ctx)
+	}()
 	chaoses, err := newChaos(options, fleet.Shards)
 	if err != nil {
 		return err
@@ -384,6 +420,7 @@ func setup(options options) (*sim.Fleet, []edge.Agent, error) {
 
 func processEvent(event sim.Event, agent *edge.Agent, result *totals, writer *sinks, options options, sinkMu *sync.Mutex, rawBuffer []byte, chaos *sim.NetworkChaos, packetBuffer []sim.Event) ([]byte, []sim.Event) {
 	result.events.Add(1)
+	simEventsMetric.WithLabelValues(options.mode).Inc()
 	rawBytes := appendRawJSON(rawBuffer[:0], event)
 	result.rawJSON.Add(uint64(len(rawBytes)))
 	rawEvent := sentinelv1.CanonicalEvent{Vin: event.VIN, TenantId: event.TenantID, TsMs: event.Sample.TimestampMS, LatE6: event.Sample.LatE6, LonE6: event.Sample.LonE6, SpeedKmh: event.SpeedKmh, OdoM: event.Sample.OdoM, Ignition: event.Ignition, Evt: eventCode(event.EventType), Seq: event.Seq, Dialect: uint32(event.Dialect)}
@@ -404,6 +441,7 @@ func processEvent(event sim.Event, agent *edge.Agent, result *totals, writer *si
 		result.parkedProto.Add(uint64(proto.Size(&rawEvent)))
 	}
 	if options.output != "reduced" && writer.raw != io.Discard {
+		simBytesMetric.WithLabelValues(options.mode).Add(float64(len(rawBytes) + 1))
 		if sinkMu != nil {
 			sinkMu.Lock()
 		}
@@ -452,16 +490,26 @@ func writeFrame(frame *sentinelv1.Frame, moving bool, result *totals, writer *si
 	if frame.Kind == sentinelv1.FrameKind_FRAME_KIND_CRITICAL {
 		result.safetySent.Add(1)
 	}
-	if options.output == "raw" || writer.frames == io.Discard {
+	if options.output == "raw" || writer.frames == io.Discard && writer.network == nil {
 		return
 	}
 	encoded, err := proto.Marshal(frame)
 	if err != nil {
 		return
 	}
+	if writer.network != nil {
+		byteCount := wireSize
+		if options.sink == "kafka" {
+			byteCount = uint64(len(encoded))
+		}
+		simBytesMetric.WithLabelValues(options.mode).Add(float64(byteCount))
+		_ = writer.network.Publish(frame, encoded)
+		return
+	}
 	if sinkMu != nil {
 		sinkMu.Lock()
 	}
+	simBytesMetric.WithLabelValues(options.mode).Add(float64(wireSize))
 	_, _ = writer.frames.Write(prefix[:length])
 	_, _ = writer.frames.Write(encoded)
 	if sinkMu != nil {
@@ -533,6 +581,20 @@ func appendRawJSON(buffer []byte, event sim.Event) []byte {
 func openSink(options options) (*sinks, error) {
 	if options.sink == "discard" {
 		return &sinks{frames: io.Discard, raw: io.Discard, flush: func() error { return nil }, close: func() {}}, nil
+	}
+	if options.sink == "http" {
+		writer, err := newHTTPFrameWriter(options)
+		if err != nil {
+			return nil, err
+		}
+		return &sinks{frames: io.Discard, raw: io.Discard, network: writer, flush: writer.Flush, close: writer.Close}, nil
+	}
+	if options.sink == "kafka" {
+		writer, err := newKafkaFrameWriter(os.Getenv("KAFKA_BROKERS"))
+		if err != nil {
+			return nil, err
+		}
+		return &sinks{frames: io.Discard, raw: io.Discard, network: writer, flush: writer.Flush, close: writer.Close}, nil
 	}
 	result := &sinks{frames: io.Discard, raw: io.Discard}
 	var buffers []*bufio.Writer

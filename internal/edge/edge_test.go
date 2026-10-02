@@ -8,6 +8,7 @@ import (
 
 	"github.com/iraajayakumar/sentinel/gen/sentinelv1"
 	"github.com/iraajayakumar/sentinel/pkg/codec"
+	"github.com/iraajayakumar/sentinel/pkg/dtc"
 )
 
 func testAgent(t *testing.T, flushTicks uint64) *Agent {
@@ -30,6 +31,28 @@ func TestSafetyEventBypassesFilterAndCoversSequence(t *testing.T) {
 	output := agent.Push(Tick{Sample: codec.Sample{TimestampMS: 3000, LatE6: 13_000_000, LonE6: 80_000_000, OdoM: 3}, Event: sentinelv1.EventType_EVENT_TYPE_HARSH_BRAKE})
 	if output.Count != 2 || output.Frames[0].SeqStart != 1 || output.Frames[0].SeqEnd != 3 || output.Frames[1].SeqStart != 4 || output.Frames[1].SeqEnd != 4 || output.Frames[1].Kind != sentinelv1.FrameKind_FRAME_KIND_CRITICAL {
 		t.Fatalf("unexpected safety output: %#v", output)
+	}
+}
+
+func TestGammaSafetyFramePacksDTCs(t *testing.T) {
+	agent, err := New(Config{VIN: "1M8GDM9AXKP042788", Dialect: 3, SchemaVersion: 1, FlushTicks: 10, HeartbeatTicks: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := agent.Push(Tick{
+		Sample: codec.Sample{TimestampMS: 1000, LatE6: 13_000_000, LonE6: 80_000_000},
+		DTC:    []string{"P0301", "U1000"}, Event: sentinelv1.EventType_EVENT_TYPE_DTC_SET,
+	})
+	if output.Count != 1 {
+		t.Fatalf("frame count = %d", output.Count)
+	}
+	frame := output.Frames[0]
+	if len(frame.Dtc) != 0 || len(frame.PackedDtc) != 4 {
+		t.Fatalf("gamma DTC representation = strings %v packed %v", frame.Dtc, frame.PackedDtc)
+	}
+	got, err := dtc.Unpack(frame.PackedDtc)
+	if err != nil || !reflect.DeepEqual(got, []string{"P0301", "U1000"}) {
+		t.Fatalf("unpacked DTCs = %v, %v", got, err)
 	}
 }
 
@@ -124,7 +147,7 @@ func TestParkedGPSJitterDoesNotGrowBufferOrDefeatHeartbeat(t *testing.T) {
 	if frames != 1 || heartbeat.Kind != sentinelv1.FrameKind_FRAME_KIND_HEARTBEAT || heartbeat.SeqStart != 1 || heartbeat.SeqEnd != 60 {
 		t.Fatalf("frames=%d heartbeat=%#v", frames, heartbeat)
 	}
-	if got := agent.EstimatedRetainedBytes(); got > 600 {
+	if got := agent.EstimatedRetainedBytes(); got > 700 {
 		t.Fatalf("parked jitter grew retained agent state to %d bytes", got)
 	}
 }
